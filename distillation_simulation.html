@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Distillation Simulation</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        .glass-effect {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white flex items-center justify-center min-h-screen p-4">
+
+    <div class="w-full max-w-6xl mx-auto bg-gray-800 rounded-2xl shadow-2xl p-6 md:p-8">
+        <header class="text-center mb-6">
+            <h1 class="text-3xl md:text-4xl font-bold text-cyan-400">Interactive Distillation Simulation</h1>
+            <p class="text-gray-400 mt-2">Observe the separation of a two-component liquid mixture and collect data.</p>
+        </header>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+            <!-- Left Side: Simulation and Controls -->
+            <div class="bg-gray-900 p-6 rounded-xl shadow-lg">
+                <div class="relative w-full aspect-video bg-gray-700 rounded-lg overflow-hidden border-2 border-cyan-500/30">
+                    <canvas id="distillationCanvas"></canvas>
+                </div>
+                
+                <!-- Readings -->
+                <div class="grid grid-cols-2 lg:grid-cols-3 gap-4 mt-6 text-center">
+                    <div class="bg-gray-800 p-4 rounded-lg">
+                        <p class="text-sm text-gray-400">Time Elapsed</p>
+                        <p id="timeDisplay" class="text-2xl font-semibold text-white">0 s</p>
+                    </div>
+                    <div class="bg-gray-800 p-4 rounded-lg">
+                        <p class="text-sm text-gray-400">Vapor Temperature</p>
+                        <p id="tempDisplay" class="text-2xl font-semibold text-white">20.0 °C</p>
+                    </div>
+                    <div class="bg-gray-800 p-4 rounded-lg">
+                        <p class="text-sm text-gray-400">Distillate Volume</p>
+                        <p id="volumeDisplay" class="text-2xl font-semibold text-white">0 drops</p>
+                    </div>
+                </div>
+
+                <!-- Controls -->
+                <div class="flex justify-center space-x-4 mt-6">
+                    <button id="startButton" class="w-full md:w-auto bg-green-500 hover:bg-green-600 text-white font-bold py-3 px-6 rounded-lg transition-transform transform hover:scale-105 shadow-lg">Start</button>
+                    <button id="stopButton" class="w-full md:w-auto bg-yellow-500 hover:bg-yellow-600 text-white font-bold py-3 px-6 rounded-lg transition-transform transform hover:scale-105 shadow-lg" disabled>Stop</button>
+                    <button id="resetButton" class="w-full md:w-auto bg-red-500 hover:bg-red-600 text-white font-bold py-3 px-6 rounded-lg transition-transform transform hover:scale-105 shadow-lg">Reset</button>
+                </div>
+            </div>
+
+            <!-- Right Side: Data and Embedding -->
+            <div class="bg-gray-900 p-6 rounded-xl shadow-lg flex flex-col">
+                <h2 class="text-2xl font-bold text-cyan-400 mb-4">Collected Data</h2>
+                <div class="flex-grow bg-gray-800 rounded-lg p-4 border border-gray-700 overflow-auto h-80 lg:h-auto">
+                    <table class="w-full text-left">
+                        <thead class="sticky top-0 bg-gray-800">
+                            <tr>
+                                <th class="p-2 text-gray-300">Time (s)</th>
+                                <th class="p-2 text-gray-300">Temperature (°C)</th>
+                                <th class="p-2 text-gray-300">Volume (drops)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="dataTableBody">
+                            <!-- Data will be inserted here -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // DOM Elements
+        const canvas = document.getElementById('distillationCanvas');
+        const ctx = canvas.getContext('2d');
+        const timeDisplay = document.getElementById('timeDisplay');
+        const tempDisplay = document.getElementById('tempDisplay');
+        const volumeDisplay = document.getElementById('volumeDisplay');
+        const startButton = document.getElementById('startButton');
+        const stopButton = document.getElementById('stopButton');
+        const resetButton = document.getElementById('resetButton');
+        const dataTableBody = document.getElementById('dataTableBody');
+
+        // Simulation State
+        let timer;
+        let time = 0;
+        let temperature = 20.0;
+        let distillateVolume = 0;
+        let data = [];
+        let simulationState = 'idle'; // idle, running, paused
+        let animationFrameId;
+
+        // Simulation Parameters (Defines the heating curve)
+        const ROOM_TEMP = 20.0;
+        const BP1 = 78.4; // Boiling point of component 1 (e.g., Ethanol)
+        const BP2 = 100.0; // Boiling point of component 2 (e.g., Water)
+        
+        // Time points for state changes in seconds
+        const T_START_PLATEAU1 = 40;
+        const T_END_PLATEAU1 = 80;
+        const T_START_PLATEAU2 = 100;
+        const T_END_PLATEAU2 = 140;
+        const T_END_SIM = 160;
+
+        // Canvas drawing variables
+        let bubbles = [];
+        let drops = [];
+        let liquidLevel;
+
+        function resizeCanvas() {
+            const container = canvas.parentElement;
+            canvas.width = container.clientWidth;
+            canvas.height = container.clientHeight;
+            liquidLevel = canvas.height * 0.85;
+        }
+
+        // --- Drawing Functions ---
+        function drawApparatus() {
+            const w = canvas.width;
+            const h = canvas.height;
+
+            // Colors
+            const glassStroke = '#a5f3fd'; // light cyan
+            const glassShine = 'rgba(255, 255, 255, 0.3)';
+            const liquidFill = 'rgba(0, 180, 255, 0.5)';
+            const collectedLiquidFill = 'rgba(165, 243, 253, 0.6)';
+            const vaporFill = 'rgba(200, 200, 200, 0.05)';
+            const mantleFill = '#c0392b';
+
+            ctx.clearRect(0, 0, w, h);
+            
+            // --- Component Positions ---
+            const flaskRadius = w * 0.15;
+            const flaskCenterX = w * 0.25;
+            const flaskCenterY = h * 0.75;
+            const neckTopY = h * 0.4;
+            const neckWidth = flaskRadius * 0.4;
+
+            const condX = flaskCenterX + neckWidth;
+            const condY = neckTopY;
+            const condLength = w * 0.4;
+            const condAngle = -Math.PI / 7;
+            
+            const recvX = condX + condLength * Math.cos(condAngle) - 10;
+            const recvY = condY + condLength * Math.sin(condAngle) + 5;
+
+            // --- Vapor ---
+            if (temperature > BP1 - 5) {
+                ctx.fillStyle = vaporFill;
+                ctx.beginPath();
+                ctx.arc(flaskCenterX, flaskCenterY, flaskRadius-2, Math.PI, 0);
+                ctx.rect(flaskCenterX - neckWidth, neckTopY, neckWidth * 2, flaskCenterY - neckTopY - flaskRadius);
+                ctx.fill();
+            }
+
+            // --- Boiling Flask ---
+            ctx.strokeStyle = glassStroke;
+            ctx.lineWidth = 2;
+            
+            const flaskGradient = ctx.createRadialGradient(flaskCenterX - 20, flaskCenterY - 30, 5, flaskCenterX, flaskCenterY, flaskRadius * 1.5);
+            flaskGradient.addColorStop(0, 'rgba(255,255,255,0.4)');
+            flaskGradient.addColorStop(1, 'rgba(165,243,253,0.1)');
+            ctx.fillStyle = flaskGradient;
+
+            ctx.beginPath();
+            ctx.arc(flaskCenterX, flaskCenterY, flaskRadius, Math.PI * 0.1, Math.PI * 0.9, false);
+            ctx.lineTo(flaskCenterX - neckWidth, neckTopY);
+            ctx.lineTo(flaskCenterX + neckWidth, neckTopY);
+            ctx.closePath();
+            ctx.stroke();
+            ctx.fill();
+
+            // --- Liquid in Flask ---
+            ctx.fillStyle = liquidFill;
+            ctx.beginPath();
+            const liquidAngle = Math.acos(1 - (liquidLevel / flaskRadius)); // A bit complex, simplified below
+            ctx.arc(flaskCenterX, flaskCenterY, flaskRadius * 0.98, Math.PI * 0.1, Math.PI * 0.9, false);
+            ctx.closePath();
+            ctx.fill();
+            
+            // --- Heating Mantle ---
+            const mantleGradient = ctx.createLinearGradient(flaskCenterX - flaskRadius, flaskCenterY, flaskCenterX + flaskRadius, flaskCenterY);
+            mantleGradient.addColorStop(0, '#8e2418');
+            mantleGradient.addColorStop(0.5, '#d35400');
+            mantleGradient.addColorStop(1, '#8e2418');
+            ctx.fillStyle = mantleGradient;
+            ctx.beginPath();
+            ctx.arc(flaskCenterX, flaskCenterY, flaskRadius * 1.05, 0, Math.PI, false);
+            ctx.fill();
+
+            // --- Thermometer ---
+            const thermoX = flaskCenterX - neckWidth / 2.5;
+            const thermoTop = neckTopY - 20;
+            const thermoBottom = neckTopY + 40;
+            const thermoBulbRadius = 8;
+            ctx.strokeStyle = '#f87171';
+            ctx.fillStyle = '#f87171';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(thermoX, thermoTop);
+            ctx.lineTo(thermoX, thermoBottom);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(thermoX, thermoBottom + thermoBulbRadius, thermoBulbRadius, 0, 2 * Math.PI);
+            ctx.fill();
+            
+            // --- Condenser ---
+            ctx.strokeStyle = glassStroke;
+            ctx.lineWidth = 2;
+            ctx.save();
+            ctx.translate(condX, condY);
+            ctx.rotate(condAngle);
+            // Inner tube
+            ctx.beginPath();
+            ctx.rect(0, -5, condLength, 10);
+            ctx.stroke();
+            // Outer jacket
+            ctx.beginPath();
+            ctx.rect(-5, -15, condLength + 10, 30);
+            ctx.stroke();
+            const jacketGradient = ctx.createLinearGradient(0, -15, 0, 15);
+            jacketGradient.addColorStop(0, 'rgba(165,243,253,0.1)');
+            jacketGradient.addColorStop(0.5, 'rgba(255,255,255,0.3)');
+            jacketGradient.addColorStop(1, 'rgba(165,243,253,0.1)');
+            ctx.fillStyle = jacketGradient;
+            ctx.fillRect(-5, -15, condLength + 10, 30);
+            ctx.restore();
+            
+            // --- Receiving Flask ---
+            const recvWidth = 30;
+            const recvHeight = 60;
+            ctx.beginPath();
+            ctx.moveTo(recvX - recvWidth/1.5, recvY);
+            ctx.lineTo(recvX - recvWidth, recvY + recvHeight);
+            ctx.quadraticCurveTo(recvX, recvY + recvHeight + 15, recvX + recvWidth, recvY + recvHeight);
+            ctx.lineTo(recvX + recvWidth/1.5, recvY);
+            ctx.stroke();
+
+            // --- Collected Liquid ---
+            if (distillateVolume > 0) {
+                const maxVolume = 600; // Estimated max drops
+                const fillHeight = (distillateVolume / maxVolume) * (recvHeight * 0.8);
+                ctx.fillStyle = collectedLiquidFill;
+                ctx.beginPath();
+                ctx.moveTo(recvX - recvWidth + (fillHeight*0.2), recvY + recvHeight);
+                ctx.lineTo(recvX + recvWidth - (fillHeight*0.2), recvY + recvHeight);
+                ctx.quadraticCurveTo(recvX, recvY + recvHeight-fillHeight, recvX - recvWidth + (fillHeight*0.2), recvY + recvHeight);
+                ctx.fill();
+            }
+        }
+
+        function drawAnimations() {
+            const w = canvas.width;
+            const h = canvas.height;
+            const flaskCenterX = w * 0.25;
+            const flaskRadius = w * 0.15;
+            const condX = flaskCenterX + flaskRadius * 0.4;
+            const condY = h * 0.4;
+            const condLength = w * 0.4;
+            const condAngle = -Math.PI / 7;
+            const recvX = condX + condLength * Math.cos(condAngle) - 10;
+            
+            // Bubbles
+            if (temperature > BP1 - 10) {
+                if (Math.random() < 0.3) {
+                    bubbles.push({
+                        x: flaskCenterX + (Math.random() - 0.5) * flaskRadius,
+                        y: h * 0.85,
+                        r: Math.random() * 3 + 1
+                    });
+                }
+            }
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+            for (let i = bubbles.length - 1; i >= 0; i--) {
+                let b = bubbles[i];
+                ctx.beginPath();
+                ctx.arc(b.x, b.y, b.r, 0, 2 * Math.PI);
+                ctx.fill();
+                b.y -= 1;
+                if (b.y < h * 0.5) bubbles.splice(i, 1);
+            }
+
+            // Drops
+            if ((time > T_START_PLATEAU1 && time < T_END_PLATEAU1 + 20) || time > T_START_PLATEAU2) {
+                 if (Math.random() < 0.2) { // Slightly increased rate for visual effect
+                    drops.push({
+                        x: 0,
+                        y: 0,
+                        startX: condX,
+                        startY: condY,
+                        angle: condAngle,
+                        progress: 0
+                    });
+                }
+            }
+            ctx.fillStyle = '#a5f3fd';
+            for (let i = drops.length - 1; i >= 0; i--) {
+                let d = drops[i];
+                d.progress += 0.015;
+                const currentX = d.startX + (condLength * d.progress) * Math.cos(d.angle);
+                const currentY = d.startY + (condLength * d.progress) * Math.sin(d.angle);
+                
+                ctx.beginPath();
+                ctx.arc(currentX, currentY, 2.5, 0, 2 * Math.PI);
+                ctx.fill();
+                if (d.progress >= 1) drops.splice(i, 1);
+            }
+        }
+
+        // --- Simulation Logic ---
+        function updateTemperature() {
+            if (time <= T_START_PLATEAU1) {
+                // Initial heating
+                const rate = (BP1 - ROOM_TEMP) / T_START_PLATEAU1;
+                temperature = ROOM_TEMP + rate * time;
+            } else if (time > T_START_PLATEAU1 && time <= T_END_PLATEAU1) {
+                // First plateau
+                temperature = BP1;
+            } else if (time > T_END_PLATEAU1 && time <= T_START_PLATEAU2) {
+                // Second heating phase
+                const rate = (BP2 - BP1) / (T_START_PLATEAU2 - T_END_PLATEAU1);
+                temperature = BP1 + rate * (time - T_END_PLATEAU1);
+            } else if (time > T_START_PLATEAU2 && time <= T_END_PLATEAU2) {
+                // Second plateau
+                temperature = BP2;
+            } else if (time > T_END_PLATEAU2 && time < T_END_SIM){
+                 // Final heating
+                temperature = BP2 + 0.5 * (time - T_END_PLATEAU2);
+            } else if (time >= T_END_SIM) {
+                stopSimulation();
+            }
+        }
+
+        function updateUI() {
+            timeDisplay.textContent = `${time} s`;
+            tempDisplay.textContent = `${temperature.toFixed(1)} °C`;
+            volumeDisplay.textContent = `${distillateVolume} drops`;
+        }
+        
+        function recordData() {
+            if (time % 2 === 0 || time === 1) { // Record every 2 seconds
+                data.push({ time, temperature, distillateVolume });
+                const newRow = document.createElement('tr');
+                newRow.innerHTML = `<td class="p-2">${time}</td><td class="p-2">${temperature.toFixed(1)}</td><td class="p-2">${distillateVolume}</td>`;
+                dataTableBody.appendChild(newRow);
+                dataTableBody.parentElement.scrollTop = dataTableBody.parentElement.scrollHeight;
+            }
+        }
+        
+        function simulationLoop() {
+            time++;
+            updateTemperature();
+
+            // Update distillate volume based on time, tied to plateaus
+            if (time > T_START_PLATEAU1 && time <= T_END_PLATEAU1) {
+                distillateVolume += 2; // Rate for first component
+            } else if (time > T_START_PLATEAU2 && time <= T_END_PLATEAU2) {
+                distillateVolume += 3; // Faster rate for second component
+            }
+
+            updateUI();
+            recordData();
+        }
+        
+        function animationLoop() {
+            drawApparatus();
+            drawAnimations();
+            animationFrameId = requestAnimationFrame(animationLoop);
+        }
+
+        function startSimulation() {
+            if (simulationState === 'running') return;
+
+            if (simulationState === 'idle') {
+                resetSimulation();
+            }
+
+            simulationState = 'running';
+            startButton.disabled = true;
+            startButton.classList.replace('bg-green-500', 'bg-gray-500');
+            startButton.classList.replace('hover:bg-green-600', 'hover:bg-gray-500');
+            stopButton.disabled = false;
+            stopButton.classList.replace('bg-gray-500', 'bg-yellow-500');
+            stopButton.classList.replace('hover:bg-gray-500', 'hover:bg-yellow-600');
+            
+            timer = setInterval(simulationLoop, 1000);
+            animationLoop();
+        }
+
+        function stopSimulation() {
+            if (simulationState !== 'running') return;
+            simulationState = 'paused';
+            
+            startButton.disabled = false;
+            startButton.textContent = "Resume";
+            startButton.classList.replace('bg-gray-500', 'bg-green-500');
+            startButton.classList.replace('hover:bg-gray-500', 'hover:bg-green-600');
+            stopButton.disabled = true;
+            stopButton.classList.replace('bg-yellow-500', 'bg-gray-500');
+            stopButton.classList.replace('hover:bg-yellow-600', 'hover:bg-gray-500');
+
+            clearInterval(timer);
+            cancelAnimationFrame(animationFrameId);
+        }
+
+        function resetSimulation() {
+            clearInterval(timer);
+            cancelAnimationFrame(animationFrameId);
+            
+            time = 0;
+            temperature = ROOM_TEMP;
+            distillateVolume = 0;
+            data = [];
+            bubbles = [];
+            drops = [];
+            simulationState = 'idle';
+
+            dataTableBody.innerHTML = '';
+            updateUI();
+            drawApparatus();
+            
+            startButton.disabled = false;
+            startButton.textContent = "Start";
+            startButton.classList.replace('bg-gray-500', 'bg-green-500');
+            startButton.classList.replace('hover:bg-gray-500', 'hover:bg-green-600');
+            
+            stopButton.disabled = true;
+            stopButton.classList.replace('bg-yellow-500', 'bg-gray-500');
+            stopButton.classList.replace('hover:bg-yellow-600', 'hover:bg-gray-500');
+        }
+
+        // --- Event Listeners ---
+        startButton.addEventListener('click', startSimulation);
+        stopButton.addEventListener('click', stopSimulation);
+        resetButton.addEventListener('click', resetSimulation);
+        window.addEventListener('resize', () => {
+            resizeCanvas();
+            drawApparatus();
+        });
+
+
+        // Initial setup
+        resizeCanvas();
+        resetSimulation();
+    </script>
